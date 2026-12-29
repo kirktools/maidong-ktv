@@ -67,14 +67,14 @@ package: ## 构建已签名的 release 正式版 APK 与 SHA256（需设置 SIGN
 	$(GRADLE) assembleRelease
 	@VERSION=$$(python3 -c 'import re,pathlib; print(re.search(r"versionName\s+\"([^\"]+)\"", pathlib.Path("app/build.gradle").read_text(encoding="utf-8")).group(1))'); \
 	mkdir -p "$(DIST_DIR)"; \
-	cp "$(RELEASE_APK)" "$(DIST_DIR)/maidong-ktv-$$VERSION-release.apk"; \
+	cp "$(RELEASE_APK)" "$(DIST_DIR)/maidong-ktv-$$VERSION.apk"; \
 	cp LICENSE "$(DIST_DIR)/LICENSE"; \
 	if command -v sha256sum >/dev/null 2>&1; then \
-		(cd "$(DIST_DIR)" && sha256sum "maidong-ktv-$$VERSION-release.apk" > "maidong-ktv-$$VERSION-release.apk.sha256"); \
+		(cd "$(DIST_DIR)" && sha256sum "maidong-ktv-$$VERSION.apk" > "maidong-ktv-$$VERSION.apk.sha256"); \
 	else \
-		(cd "$(DIST_DIR)" && shasum -a 256 "maidong-ktv-$$VERSION-release.apk" > "maidong-ktv-$$VERSION-release.apk.sha256"); \
+		(cd "$(DIST_DIR)" && shasum -a 256 "maidong-ktv-$$VERSION.apk" > "maidong-ktv-$$VERSION.apk.sha256"); \
 	fi; \
-	echo "已产出：$(DIST_DIR)/maidong-ktv-$$VERSION-release.apk"
+	echo "已产出：$(DIST_DIR)/maidong-ktv-$$VERSION.apk"
 
 release-dry-run: ## 发版预演（支持 BUMP=patch|minor|major|X.Y.Z，不改文件不推送）
 	python3 scripts/release.py --bump "$(BUMP)" --dry-run

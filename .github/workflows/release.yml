@@ -88,7 +88,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mkdir -p dist
-          APK_NAME="maidong-ktv-${VERSION}-release.apk"
+          APK_NAME="maidong-ktv-${VERSION}.apk"
           cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
           cp LICENSE dist/LICENSE
           (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
@@ -101,7 +101,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
-          APK_NAME="maidong-ktv-${VERSION}-release.apk"
+          APK_NAME="maidong-ktv-${VERSION}.apk"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           python3 scripts/generate-release-notes.py \
             --tag "${TAG}" \
