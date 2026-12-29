@@ -85,13 +85,24 @@ def main() -> int:
     print(f"Tag:          {tag}")
     print(f"Remote:       {args.remote}")
     print(f"Working tree: {'clean' if not status else 'DIRTY'}")
-    print("Commits since last tag:")
-    commits = recent_commits()
-    if commits:
-        for line in commits[:20]:
-            print(f"  - {line}")
+    print("Release notes preview:")
+    preview = run(
+        [sys.executable, "scripts/generate-release-notes.py", "--tag", tag, "--ref", "HEAD"],
+        capture=True,
+        check=False,
+    )
+    if preview.returncode == 0 and preview.stdout.strip():
+        for line in preview.stdout.splitlines():
+            print(f"  {line}")
     else:
-        print("  (none)")
+        if preview.returncode != 0 and preview.stderr.strip():
+            print(f"  [warning] release notes preview failed: {preview.stderr.strip()}", file=sys.stderr)
+        commits = recent_commits()
+        if commits:
+            for line in commits[:20]:
+                print(f"  - {line}")
+        else:
+            print("  (none)")
 
     if args.dry_run:
         if local_tag_exists:

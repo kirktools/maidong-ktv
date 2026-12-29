@@ -56,6 +56,13 @@ jobs:
             echo "Error: tag '${TAG}' must match 'v${VERSION}' from app/build.gradle" >&2
             exit 1
           fi
+          if git rev-parse -q --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1; then
+            TAG_SHA=$(git rev-parse "refs/tags/${TAG}^{commit}")
+            if [[ "${TAG_SHA}" != "${GITHUB_SHA}" ]]; then
+              echo "Error: existing tag '${TAG}' points to ${TAG_SHA}, not current commit ${GITHUB_SHA}" >&2
+              exit 1
+            fi
+          fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
@@ -92,21 +99,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           APK_NAME="maidong-ktv-${VERSION}-release.apk"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
-          cat > "${NOTES_FILE}" <<'EOF'
-          ### 安装与升级提示
-
-          - **首次从原上游版本（yangyachao-X）切换至本分支正式版**：因签名证书不同，Android 系统会提示签名冲突，请**先卸载旧版再安装本 APK**（`/sdcard/MaidongKTV` 下已下载的歌曲和缓存不受影响，重新登录 i歌霸账号即可）。
-          - **本分支后续版本**：可直接在应用内检测到更新并覆盖安装，无需卸载。
-          EOF
+          python3 scripts/generate-release-notes.py \
+            --tag "${TAG}" \
+            --ref "${GITHUB_SHA}" \
+            --repo "${REPO}" \
+            --output "${NOTES_FILE}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" "dist/LICENSE" --clobber
+            gh release edit "${TAG}" --notes-file "${NOTES_FILE}"
           else
             gh release create "${TAG}" "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" "dist/LICENSE" \
               --target "${GITHUB_SHA}" \
               --title "麦动 KTV ${VERSION}" \
-              --notes-file "${NOTES_FILE}" \
-              --generate-notes
+              --notes-file "${NOTES_FILE}"
           fi
