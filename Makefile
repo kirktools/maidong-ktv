@@ -24,9 +24,17 @@ BUMP ?= patch
 
 .PHONY: help dev test check build package release-dry-run release
 
-help: ## 显示可用命令
+help: ## 显示可用命令与参数示例
 	@echo "Maidong KTV 常用命令："
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  make %-18s %s\n", $$1, $$2}'
+	@echo ""
+	@echo "常用参数示例："
+	@echo "  make dev TV=192.168.1.104      # 构建 DEV 版并安装到指定电视"
+	@echo "  make release-dry-run           # 预演补丁版本（默认 BUMP=patch，如 3.0.4 -> 3.0.5）"
+	@echo "  make release BUMP=patch        # 发补丁版（3.0.4 -> 3.0.5）"
+	@echo "  make release BUMP=minor        # 发次版本（3.0.4 -> 3.1.0）"
+	@echo "  make release BUMP=major        # 发大版本（3.0.4 -> 4.0.0）"
+	@echo "  make release BUMP=3.2.0        # 发指定版本号"
 
 dev: ## 构建带 DEV 图标的测试版 APK，若连接电视 ADB（可传 TV=IP）自动安装
 	$(GRADLE) assembleDebug
