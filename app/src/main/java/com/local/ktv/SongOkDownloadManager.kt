@@ -26,6 +26,8 @@ object SongOkDownloadManager {
                       val source: OpenListConfig? = null, val cloud: OpenListConfig? = null,
                       val copyExisting: Boolean = false) {
         @Volatile var activeDownload: Pair<Long, String>? = null
+        @Volatile var active = false
+        val enqueuedAt = System.nanoTime()
         var staging: File? = null
         val cancelled = AtomicBoolean(false)
         val readersStopped = AtomicBoolean(false)
@@ -136,6 +138,19 @@ object SongOkDownloadManager {
     @JvmStatic fun isDownloadingFilename(filename: String): Boolean =
         jobs.values.any { it.filename == filename && !it.cancelled.get() }
     @JvmStatic fun isDownloading(song: Song): Boolean = jobs[key(song)]?.cancelled?.get() == false
+    @JvmStatic fun isActivelyDownloading(song: Song): Boolean =
+        jobs[key(song)]?.let { !it.cancelled.get() && it.active } == true
+    @JvmStatic fun isQueued(song: Song): Boolean =
+        jobs[key(song)]?.let { !it.cancelled.get() && !it.active } == true
+    @JvmStatic fun queuePosition(song: Song): Int {
+        val target = jobs[key(song)]?.takeUnless { it.cancelled.get() } ?: return -1
+        if (target.active) return 0
+        return jobs.values
+            .filter { !it.cancelled.get() && !it.active }
+            .sortedBy { it.enqueuedAt }
+            .indexOf(target)
+            .let { if (it >= 0) it + 1 else -1 }
+    }
     @JvmStatic fun getDownloadProgress(song: Song): Int = jobs[key(song)]?.progress ?: if(isDownloaded(song)) 100 else 0
     @JvmStatic fun cancelDownload(song: Song) {
         jobs[key(song)]?.let { job ->
@@ -178,35 +193,53 @@ object SongOkDownloadManager {
         jobs.compute(id) { _, old ->
             if(old != null && !old.cancelled.get()) { existing=old; old } else job
         }
-        if(existing != null) { callback?.let(existing!!.callbacks::add); callback?.onDownloadStart(song); return }
+        if(existing != null) {
+            callback?.let(existing!!.callbacks::add)
+            if (existing!!.active) callback?.onDownloadStart(song)
+            return
+        }
         io.execute {
             synchronized(locks.getOrPut(id) { Any() }) {
                 try {
                     if(job.cancelled.get()) return@synchronized
-                    job.callbacks.forEach { it.onDownloadStart(song) }
                     job.destination = if (cloud == null) SongStorage.prepareDownloadChoice(job.destination) else SongStorage.Choice()
                     if (cloud != null) {
                         job.staging = File(KtvApplication.getInstance().cacheDir, "openlist-transfer-" + id.hashCode()).apply {
                             check(exists() || mkdirs()) { "无法创建上传暂存目录" }
                         }
                     }
+                    fun markStarted() {
+                        if (!job.active) {
+                            job.active = true
+                            job.callbacks.forEach { it.onDownloadStart(song) }
+                        }
+                    }
                     try {
                         if (cloud != null && song.openListServer == cloud.server &&
                             song.openListPath?.let { OpenListPaths.parent(it, cloud.root) == cloud.root } == true) {
+                            markStarted()
                             job.callbacks.forEach { it.onDownloadComplete(song, song.path.orEmpty()) }
                         } else if (song.hasLocalFile() && copyExisting) {
+                            markStarted()
                             copyMedia(song, job, SongStorage.fromPath(checkNotNull(song.path)))
-                        } else if (song.isOpenList()) fetchOpenList(song, job)
-                        else fetch(song, job)
+                        } else if (song.isOpenList()) {
+                            markStarted()
+                            fetchOpenList(song, job)
+                        } else fetch(song, job, ::markStarted)
                     } catch (error: Exception) {
                         if (!job.destination.usb || job.cancelled.get() || !isUsbStorageFailure(error)) throw error
                         spaceBudget.release(id)
+                        job.active = false
                         job.destination = job.destination.copy(usb = false, tree = "")
                         job.progress = 0
                         android.util.Log.w("SongOkDownload", "U盘不可用或空间不足，回退本地，歌曲=${song.sourceSongNumber}")
                         if (song.hasLocalFile() && copyExisting) {
+                            markStarted()
                             copyMedia(song, job, SongStorage.fromPath(checkNotNull(song.path)))
-                        } else if (song.isOpenList()) fetchOpenList(song, job) else fetch(song, job)
+                        } else if (song.isOpenList()) {
+                            markStarted()
+                            fetchOpenList(song, job)
+                        } else fetch(song, job, ::markStarted)
                     }
                 } catch(error: Exception) {
                     jobs.remove(id, job)
@@ -431,8 +464,9 @@ object SongOkDownloadManager {
     }
 
     private class MediaHttpException(val code: Int, val detail: String): IOException("媒体服务器 HTTP $code: $detail")
-    private fun fetch(song: Song, job: Job) {
+    private fun fetch(song: Song, job: Job, onStart: () -> Unit = {}) {
         rangeBudget.song(job, { job.cancelled.get() }, { playingId == key(song) }) {
+            onStart()
             fetchMedia(song, job)
         }
     }

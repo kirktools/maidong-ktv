@@ -19,6 +19,7 @@ data class SongRowState(
     val local: Boolean = false,
     val source: String = "online",
     val downloading: Boolean = false,
+    val queuedForDownload: Boolean = false,
     val failed: Boolean = false,
     val paused: Boolean = false,
     val progress: Int = 0,
@@ -305,10 +306,12 @@ class SongListAdapter(
 
     private fun updateCatalogState(card: View, song: Song, state: SongRowState, views: CatalogViews) {
         val ordered = state.queued || state.current
-        views.ordered.visibility = if (ordered) View.VISIBLE else View.INVISIBLE
-        views.downloading.visibility = if (!ordered && state.downloading) View.VISIBLE else View.INVISIBLE
-        views.failed.visibility = if (!ordered && !state.downloading && state.failed) View.VISIBLE else View.INVISIBLE
-        views.online.visibility = if (!ordered && !state.downloading && !state.failed)
+        val inDownloadFlow = state.downloading || state.queuedForDownload
+        val showDownloadProgress = inDownloadFlow && !state.local
+        views.ordered.visibility = if (ordered && !showDownloadProgress) View.VISIBLE else View.INVISIBLE
+        views.downloading.visibility = if (showDownloadProgress) View.VISIBLE else View.INVISIBLE
+        views.failed.visibility = if (!ordered && !showDownloadProgress && state.failed) View.VISIBLE else View.INVISIBLE
+        views.online.visibility = if (!ordered && !showDownloadProgress && !state.failed)
             View.VISIBLE else View.INVISIBLE
         if (views.online.visibility == View.VISIBLE) {
             views.online.text = when (state.source) {
@@ -320,8 +323,12 @@ class SongListAdapter(
             views.online.setTextColor(if (state.source == "online")
                 Color.rgb(255, 118, 154) else Color.rgb(98, 230, 165))
         }
-        val progress = "↓ ${state.progress}%"
+        val progress = if (state.queuedForDownload && !state.downloading) "排队中" else "↓ ${state.progress}%"
         if (views.downloading.text.toString() != progress) views.downloading.text = progress
+        views.downloading.setTextColor(
+            if (state.queuedForDownload && !state.downloading) Color.rgb(255, 183, 77)
+            else Color.rgb(77, 208, 225)
+        )
         card.contentDescription = songSpokenLabel(song)
     }
 
@@ -358,6 +365,8 @@ class SongListAdapter(
             slot.addView(playing, android.widget.FrameLayout.LayoutParams(-1, -1))
             addView(slot, LinearLayout.LayoutParams(dp(47), dp(48)))
             addView(songInfo(song, stacked = false), LinearLayout.LayoutParams(0, dp(48), 1f))
+            val statusLabel = text("", 13, Color.rgb(255, 183, 77), Gravity.CENTER)
+            addView(statusLabel, LinearLayout.LayoutParams(dp(76), dp(48)).apply { marginEnd = dp(4) })
             val top = icon(R.drawable.ic_add_to_top) { callbacks.onTop(song) }
             val delete = icon(R.drawable.ic_delete) { callbacks.onDelete(song) }
             listOf(top, delete).forEach { addView(it, LinearLayout.LayoutParams(dp(36), dp(36))) }
@@ -367,6 +376,32 @@ class SongListAdapter(
                 if (state.current && (top.hasFocus() || delete.hasFocus())) requestFocus()
                 top.visibility = if (state.current) View.INVISIBLE else View.VISIBLE
                 delete.visibility = top.visibility
+                when {
+                    state.local || state.source == "nas" || state.source == "yc" -> {
+                        statusLabel.visibility = View.GONE
+                    }
+                    state.downloading -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "下载 ${state.progress}%"
+                        statusLabel.setTextColor(Color.rgb(77, 208, 225))
+                    }
+                    state.queuedForDownload -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "排队中"
+                        statusLabel.setTextColor(Color.rgb(255, 183, 77))
+                    }
+                    state.paused -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "已暂停"
+                        statusLabel.setTextColor(Color.rgb(176, 190, 197))
+                    }
+                    state.failed -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "下载失败"
+                        statusLabel.setTextColor(Color.rgb(255, 118, 154))
+                    }
+                    else -> statusLabel.visibility = View.GONE
+                }
             }
         }
 
@@ -375,6 +410,8 @@ class SongListAdapter(
             addView(text((index + 1).toString(), 16, Color.WHITE, Gravity.CENTER),
                 LinearLayout.LayoutParams(dp(47), dp(48)))
             addView(songInfo(song, stacked = false), LinearLayout.LayoutParams(0, dp(48), 1f))
+            val statusLabel = text("", 13, Color.rgb(255, 183, 77), Gravity.CENTER)
+            addView(statusLabel, LinearLayout.LayoutParams(dp(64), dp(48)).apply { marginEnd = dp(4) })
             val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
                 progressDrawable = context.getDrawable(R.drawable.bg_download_progress)
@@ -385,7 +422,7 @@ class SongListAdapter(
                 installPressAnimation(this)
                 setOnClickListener {
                     val state = stateFor(song)
-                    if (state.failed || state.paused || state.downloading) callbacks.onPauseResume(song)
+                    if (state.failed || state.paused || state.downloading || state.queuedForDownload) callbacks.onPauseResume(song)
                     else callbacks.onPrimary(song)
                 }
             }
@@ -399,18 +436,42 @@ class SongListAdapter(
             addView(primary, LinearLayout.LayoutParams(dp(36), dp(36)))
             addView(delete, LinearLayout.LayoutParams(dp(36), dp(36)))
             bindSingleRow(this, song, index, listOf(primary, delete)) { state ->
+                val inFlight = state.downloading || state.queuedForDownload
                 progress.visibility = if (state.downloading) View.VISIBLE else View.INVISIBLE
                 if (progress.progress != state.progress) progress.progress = state.progress
                 val retrying = state.failed || state.paused
+                when {
+                    state.downloading -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "${state.progress}%"
+                        statusLabel.setTextColor(Color.rgb(77, 208, 225))
+                    }
+                    state.queuedForDownload -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "排队中"
+                        statusLabel.setTextColor(Color.rgb(255, 183, 77))
+                    }
+                    state.paused -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "已暂停"
+                        statusLabel.setTextColor(Color.rgb(176, 190, 197))
+                    }
+                    state.failed -> {
+                        statusLabel.visibility = View.VISIBLE
+                        statusLabel.text = "失败"
+                        statusLabel.setTextColor(Color.rgb(255, 118, 154))
+                    }
+                    else -> statusLabel.visibility = View.GONE
+                }
                 retry.visibility = if (retrying) View.VISIBLE else View.INVISIBLE
-                pause.visibility = if (!retrying && state.downloading) View.VISIBLE else View.INVISIBLE
-                play.visibility = if (!retrying && !state.downloading && state.local) View.VISIBLE else View.INVISIBLE
-                val active = retrying || state.downloading || state.local
+                pause.visibility = if (!retrying && inFlight) View.VISIBLE else View.INVISIBLE
+                play.visibility = if (!retrying && !inFlight && state.local) View.VISIBLE else View.INVISIBLE
+                val active = retrying || inFlight || state.local
                 if (!active && primary.hasFocus()) requestFocus()
                 primary.visibility = if (active) View.VISIBLE else View.INVISIBLE
                 val name = when {
                     retrying -> "重试"
-                    state.downloading -> "暂停"
+                    inFlight -> "暂停"
                     else -> "播放"
                 }
                 primary.contentDescription = "$name，${song.title.orEmpty()}"

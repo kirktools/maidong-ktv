@@ -3,7 +3,9 @@ const $$ = (selector) => document.querySelectorAll(selector);
 const uiState = {
   page: 1, query: "", searchMode: "song", busy: false,
   hotPage: 1, hotPageSize: 10, hotBusy: false,
-  visible: true, connected: false, heartbeatFailures: 0
+  visible: true, connected: false, heartbeatFailures: 0,
+  lastQueueSig: "", lastCurrentId: "",
+  refreshEpoch: 0, pendingRefresh: false
 };
 
 function escapeHtml(value) {
@@ -49,13 +51,30 @@ function toast(text) {
   window.setTimeout(() => element.classList.remove("show"), 1600);
 }
 
+function formatSpeed(bytesPerSec) {
+  if (!bytesPerSec || bytesPerSec < 1024) return "";
+  if (bytesPerSec >= 1048576) return ` · ${(bytesPerSec / 1048576).toFixed(1)} MB/s`;
+  return ` · ${Math.round(bytesPerSec / 1024)} KB/s`;
+}
+
 /* Display-only source label. Falls back to the stock binary payload when the
    server does not provide `source` (e.g. an older TV build). */
 function sourceLabel(song) {
-  if (song.source === "local") return ["本地", "ok"];
+  if (song.source === "local" || song.local === true) return ["本地", "ok"];
   if (song.source === "nas") return ["NAS 直读", "ok"];
+  if (song.source === "yc") return ["在线播放", "ok"];
+  const progress = Math.max(0, Math.min(100, Number(song.downloadProgress) || 0));
+  if (song.downloadState === "downloading") {
+    return [`下载中 ${progress}%${formatSpeed(song.downloadSpeed)}`, "downloading"];
+  }
+  if (song.downloadState === "queued") {
+    const pos = Number(song.queuePosition);
+    return [pos > 0 ? `排队中 #${pos}` : "排队中", "queued"];
+  }
+  if (song.downloadState === "paused") return [`已暂停 ${progress}%`, "muted"];
+  if (song.downloadState === "failed") return ["下载失败", "warn"];
   if (song.source === "online") return ["需下载", "warn"];
-  return song.local === true ? ["本地", "ok"] : ["在线", "warn"];
+  return ["在线", "warn"];
 }
 
 function songRow(song, queue = false, current = false, index = 0, ranking = false) {
@@ -63,12 +82,55 @@ function songRow(song, queue = false, current = false, index = 0, ranking = fals
   const [label, tone] = sourceLabel(song);
   const actions = queue && !current
     ? '<button class="top">置顶</button><button class="delete" aria-label="删除">×</button>'
-    : !queue ? '<button class="order">点歌</button>' : "";
-  return `<div class="song${ranking && index < 3 ? " podium" : ""}" data-id="${escapeHtml(song.id)}">
+    : !queue ? `<button class="order"${song.queued ? " disabled" : ""}>${song.queued ? "已点" : "点歌"}</button>` : "";
+  const baseSource = song.source || (song.local === true ? "local" : "online");
+  const dlState = song.downloadState || "none";
+  return `<div class="song${ranking && index < 3 ? " podium" : ""}" data-id="${escapeHtml(song.id)}" data-source="${escapeHtml(baseSource)}">
     <div class="song-index">${number}</div>
-    <div class="info">${current ? '<span class="playing">正在播放</span>' : ""}<b>${escapeHtml(song.title)}</b><p><span class="source-badge ${tone}">${label}</span>${escapeHtml(song.singer)}${song.language ? " · " + escapeHtml(song.language) : ""}</p></div>
+    <div class="info">${current ? '<span class="playing">正在播放</span>' : ""}<b>${escapeHtml(song.title)}</b><p><span class="source-badge ${tone}" data-dl-state="${escapeHtml(dlState)}">${escapeHtml(label)}</span>${escapeHtml(song.singer)}${song.language ? " · " + escapeHtml(song.language) : ""}</p></div>
     ${actions}
   </div>`;
+}
+
+function syncSongRowsFromState(data) {
+  const dlMap = new Map((data.downloads || []).map((item) => [item.id, item]));
+  const queuedSet = new Set(data.queuedIds || []);
+  const completedSet = new Set(data.completedIds || []);
+  $$(".song[data-id]").forEach((row) => {
+    const id = row.dataset.id;
+    const badge = row.querySelector(".source-badge");
+    const dl = dlMap.get(id);
+    if (badge) {
+      if (completedSet.has(id)) {
+        row.dataset.source = "local";
+        badge.textContent = "本地";
+        badge.className = "source-badge ok";
+        badge.dataset.dlState = "none";
+      } else if (dl) {
+        const [label, tone] = sourceLabel({
+          source: "online",
+          downloadState: dl.state,
+          downloadProgress: dl.progress,
+          downloadSpeed: dl.speed,
+          queuePosition: dl.queuePosition
+        });
+        badge.textContent = label;
+        badge.className = `source-badge ${tone}`;
+        badge.dataset.dlState = dl.state || "none";
+      } else if (badge.dataset.dlState && badge.dataset.dlState !== "none") {
+        const [label, tone] = sourceLabel({ source: row.dataset.source || "online" });
+        badge.textContent = label;
+        badge.className = `source-badge ${tone}`;
+        badge.dataset.dlState = "none";
+      }
+    }
+    const orderBtn = row.querySelector("button.order");
+    if (orderBtn && Array.isArray(data.queuedIds)) {
+      const isQueued = queuedSet.has(id);
+      orderBtn.disabled = isQueued;
+      orderBtn.textContent = isQueued ? "已点" : "点歌";
+    }
+  });
 }
 
 function openPage(name) {
@@ -80,11 +142,16 @@ function openPage(name) {
 }
 
 let refreshing = false;
-async function refresh() {
-  if (refreshing) return;
+async function refresh(force = false) {
+  if (refreshing) {
+    if (force) uiState.pendingRefresh = true;
+    return;
+  }
   refreshing = true;
+  const epoch = uiState.refreshEpoch;
   try {
     const data = await api("/api/v1/state");
+    if (epoch !== uiState.refreshEpoch) return;
     const current = data.current || {};
     const count = data.queueSize || 0;
     $("#nowTitle").textContent = current.title || "暂无歌曲";
@@ -102,13 +169,26 @@ async function refresh() {
     $("#original").classList.toggle("active", data.vocalMode === "original");
     $("#accompany").classList.toggle("active", data.vocalMode !== "original");
     $("#nextSong").textContent = data.next?.title || "队列为空";
+    syncSongRowsFromState(data);
+    const currentId = current.id || "";
+    const queueSig = Array.isArray(data.queuedIds) ? data.queuedIds.join(",") : String(count);
+    const queueChanged = uiState.lastQueueSig !== queueSig || uiState.lastCurrentId !== currentId;
+    uiState.lastQueueSig = queueSig;
+    uiState.lastCurrentId = currentId;
+    if (queueChanged && $("#queue")?.classList.contains("active")) loadQueue();
   } catch (error) {
     // A slow search or suspended mobile tab is not proof of a lost LAN connection.
     // Only consecutive heartbeat failures change the connectivity indicator.
     uiState.heartbeatFailures += 1;
     if (uiState.heartbeatFailures >= 3) setConnected(false);
     console.warn('状态更新失败', error.message);
-  } finally { refreshing = false; }
+  } finally {
+    refreshing = false;
+    if (uiState.pendingRefresh) {
+      uiState.pendingRefresh = false;
+      refresh(false);
+    }
+  }
 }
 
 async function playerAction(action) {
@@ -185,8 +265,13 @@ async function loadQueue() {
   try {
     const data = await api("/api/v1/queue");
     const queue = data.queue || [];
+    const hasCurrentId = Object.prototype.hasOwnProperty.call(data, "currentId");
+    const currentId = data.currentId || "";
     $("#queueCount").textContent = `${queue.length} 首`;
-    $("#queueList").innerHTML = queue.map((song, index) => songRow(song, true, index === 0, index)).join("") || '<div class="empty">还没有点歌<br><small>去曲库选一首喜欢的歌吧</small></div>';
+    $("#queueList").innerHTML = queue.map((song, index) => {
+      const isCurrent = hasCurrentId ? (currentId !== "" && song.id === currentId) : index === 0;
+      return songRow(song, true, isCurrent, index);
+    }).join("") || '<div class="empty">还没有点歌<br><small>去曲库选一首喜欢的歌吧</small></div>';
   } catch (error) { toast(error.message); }
 }
 
@@ -209,8 +294,9 @@ document.addEventListener("click", async (event) => {
   const row = button.closest(".song");
   if (row && button.classList.contains("order")) {
     try {
-      await api("/api/v1/queue", { method: "POST", body: JSON.stringify({ songId: row.dataset.id }) });
-      button.textContent = "已点"; button.disabled = true; toast("已加入歌单"); refresh();
+      uiState.refreshEpoch += 1;
+      const res = await api("/api/v1/queue", { method: "POST", body: JSON.stringify({ songId: row.dataset.id }) });
+      button.textContent = "已点"; button.disabled = true; toast(res.message || "已加入歌单"); refresh(true);
     } catch (error) { toast(error.message); }
   }
   if (row && button.classList.contains("top")) {

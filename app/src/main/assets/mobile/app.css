@@ -17,4 +17,7 @@
 .empty.compact{padding:42px 15px}
 .source-badge{display:inline-block;margin-right:6px;padding:1px 5px;border:1px solid rgba(192,156,255,.45);border-radius:5px;color:#d9bdff;font-size:10px;line-height:1.5;vertical-align:1px}.source-badge.local{border-color:rgba(98,230,165,.45);color:#62e6a5}
 .source-badge.ok{border-color:rgba(98,230,165,.45);color:#62e6a5}
+.source-badge.downloading{border-color:rgba(77,208,225,.55);color:#4dd0e1;background:rgba(77,208,225,.1)}
+.source-badge.queued{border-color:rgba(255,183,77,.55);color:#ffb74d;background:rgba(255,183,77,.1)}
+.source-badge.muted{border-color:rgba(176,190,197,.45);color:#b0bec5}
 .source-badge.warn{border-color:rgba(255,118,154,.5);color:#ff769a}

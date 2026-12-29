@@ -2754,10 +2754,18 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        val prev = orderQueue.get(index - 1)
-        // 将当前歌曲放回队首
-        orderQueue.removeAt(index)
-        orderQueue.add(index, prev)
+        val prevIndex = (index - 1 downTo 0).firstOrNull { isSongReadyForQueue(orderQueue.get(it)) }
+        if (prevIndex == null) {
+            if (!sangHistory.isEmpty()) {
+                val prev = sangHistory.get(0)
+                orderQueue.add(0, prev)
+                sangHistory.removeAt(0)
+                saveState()
+                play(prev)
+            }
+            return
+        }
+        val prev = orderQueue.get(prevIndex)
         play(prev)
     }
 
@@ -3686,23 +3694,101 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun remoteStateJson(): JSONObject {
+    private data class RemoteDownloadSnapshot(
+        val song: Song,
+        val id: String,
+        val stateText: String,
+        val progress: Int,
+    )
+
+    private data class RemoteSnapshot(
+        val current: Song?,
+        val next: Song?,
+        val queue: List<Song>,
+        val queuedIds: Set<String>,
+        val downloads: Map<String, RemoteDownloadSnapshot>,
+        val recentlyCompletedIds: Set<String>,
+        val playing: Boolean,
+        val vocalMode: String,
+        val musicVolume: Int,
+        val micVolume: Int,
+    )
+
+    private val recentlyCompletedSongIds = LinkedHashSet<String>()
+
+    private fun captureRemoteSnapshot(): RemoteSnapshot {
         if (Looper.myLooper() != main.looper) {
-            val snapshot = java.util.concurrent.FutureTask<JSONObject> { remoteStateJson() }
+            val snapshot = java.util.concurrent.FutureTask<RemoteSnapshot> { captureRemoteSnapshot() }
             check(main.post(snapshot)) { "播放器状态暂不可用" }
             return try { snapshot.get(3, TimeUnit.SECONDS) }
             catch (error: Exception) { snapshot.cancel(false); throw error }
         }
-        val now = currentSong ?: orderQueue?.firstOrNull()
-        val next = orderQueue?.firstOrNull { now == null || stableId(it) != stableId(now) }
+        val queueCopy = orderQueue?.toList().orEmpty()
+        val now = currentSong
+        val nowId = now?.let(::stableId)
+        val next = nextReadyQueuedSong(excludeId = nowId)
+            ?: queueCopy.firstOrNull { nowId == null || stableId(it) != nowId }
+        val queuedIds = queueCopy.mapTo(LinkedHashSet()) { stableId(it) }
+        val dlMap = LinkedHashMap<String, RemoteDownloadSnapshot>()
+        downloads.forEach { task ->
+            val id = stableId(task.song)
+            dlMap[id] = RemoteDownloadSnapshot(task.song, id, task.state, task.progress)
+        }
+        return RemoteSnapshot(
+            current = now,
+            next = next,
+            queue = queueCopy,
+            queuedIds = queuedIds,
+            downloads = dlMap,
+            recentlyCompletedIds = LinkedHashSet(recentlyCompletedSongIds),
+            playing = player?.isPlaying == true,
+            vocalMode = if (originalVocal) "original" else "accompany",
+            musicVolume = musicVolume,
+            micVolume = micVolume,
+        )
+    }
+
+    private fun remoteStateJson(): JSONObject {
+        val snap = captureRemoteSnapshot()
+        val queuedIds = JSONArray()
+        val completedIds = LinkedHashSet<String>(snap.recentlyCompletedIds)
+        snap.queue.forEach { song ->
+            val id = stableId(song)
+            queuedIds.put(id)
+            if (song.hasLocalFile() || SongOkDownloadManager.isDownloaded(song)) completedIds.add(id)
+        }
+        val activeDownloads = JSONArray()
+        snap.downloads.values.forEach { entry ->
+            val localFile = entry.song.hasLocalFile() || SongOkDownloadManager.isDownloaded(entry.song)
+            if (localFile) {
+                completedIds.add(entry.id)
+                return@forEach
+            }
+            val state = remoteDownloadState(entry.song, entry.stateText)
+            if (state != "none") {
+                val transfer = if (state == "downloading") SongOkDownloadManager.transferStatus(entry.song) else null
+                activeDownloads.put(JSONObject().apply {
+                    put("id", entry.id)
+                    put("state", state)
+                    put("progress", transfer?.first ?: entry.progress)
+                    put("speed", transfer?.second ?: 0L)
+                    put("queuePosition", if (state == "queued") SongOkDownloadManager.queuePosition(entry.song) else -1)
+                })
+            }
+        }
+        val completedArray = JSONArray()
+        completedIds.forEach { completedArray.put(it) }
         return JSONObject().apply {
-            put("current", now?.let { songJson(it) } ?: JSONObject.NULL)
-            put("next", next?.let { songJson(it) } ?: JSONObject.NULL)
-            put("queueSize", orderQueue?.size ?: 0)
-            put("playing", player?.isPlaying == true)
-            put("vocalMode", if (originalVocal) "original" else "accompany")
-            put("musicVolume", musicVolume)
-            put("micVolume", micVolume)
+            put("current", snap.current?.let { songJson(it, snap) } ?: JSONObject.NULL)
+            put("next", snap.next?.let { songJson(it, snap) } ?: JSONObject.NULL)
+            put("queueSize", snap.queue.size)
+            put("queuedIds", queuedIds)
+            put("completedIds", completedArray)
+            put("downloads", activeDownloads)
+            put("playing", snap.playing)
+            put("vocalMode", snap.vocalMode)
+            put("musicVolume", snap.musicVolume)
+            put("micVolume", snap.micVolume)
         }
     }
 
@@ -3716,10 +3802,11 @@ class MainActivity : AppCompatActivity() {
             library.search(keyword, offset, pageSize + 1, singerOnly = type == "singer", localFirst = true).songs
         val hasMore = songs.size > pageSize
         val pageSongs = songs.take(pageSize)
+        val snap = captureRemoteSnapshot()
         val array = JSONArray()
         pageSongs.forEach { song ->
             remoteSongCache[stableId(song)] = song
-            array.put(songJson(song))
+            array.put(songJson(song, snap))
         }
         while (remoteSongCache.size > 500) remoteSongCache.remove(remoteSongCache.keys.first())
         return JSONObject().put("songs", array).put("page", page).put("pageSize", pageSize)
@@ -3738,10 +3825,11 @@ class MainActivity : AppCompatActivity() {
                 .drop(offset).take(pageSize + 1).toMutableList()
         }
         val hasMore = songs.size > pageSize
+        val snap = captureRemoteSnapshot()
         val array = JSONArray()
         songs.take(pageSize).forEach { song ->
             remoteSongCache[stableId(song)] = song
-            array.put(songJson(song))
+            array.put(songJson(song, snap))
         }
         while (remoteSongCache.size > 500) remoteSongCache.remove(remoteSongCache.keys.first())
         return JSONObject().put("songs", array).put("page", page).put("pageSize", pageSize)
@@ -3749,9 +3837,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun remoteQueueJson(): JSONObject {
+        val snap = captureRemoteSnapshot()
         val array = JSONArray()
-        orderQueue?.toList()?.forEach { array.put(songJson(it)) }
-        return JSONObject().put("queue", array)
+        snap.queue.forEach { array.put(songJson(it, snap)) }
+        return JSONObject()
+            .put("queue", array)
+            .put("currentId", snap.current?.let(::stableId) ?: "")
     }
 
     private fun remoteOrder(json: JSONObject): LocalRemoteServer.ApiResponse {
@@ -3759,10 +3850,12 @@ class MainActivity : AppCompatActivity() {
         if (id.isEmpty()) return remoteError(400, "MISSING_SONG_ID", "缺少歌曲 ID")
         val song = remoteSongCache[id] ?: library.allSongs().firstOrNull { stableId(it) == id }
             ?: return remoteError(404, "SONG_NOT_FOUND", "歌曲不存在或搜索结果已过期")
-        if (!isSongReadyForQueue(song) && !song.isOpenList() && song.sourceSongNumber != null && IgebaAccount.session == null) {
+        val ready = isSongReadyForQueue(song)
+        if (!ready && !song.isOpenList() && song.sourceSongNumber != null && IgebaAccount.session == null) {
             return remoteError(401, "IGEBA_LOGIN_REQUIRED", "请先在麦动中登录 i歌霸账号")
         }
-        if (orderQueue?.any { stableId(it) == id } == true) {
+        val snap = captureRemoteSnapshot()
+        if (id in snap.queuedIds) {
             return remoteError(409, "ALREADY_QUEUED", "歌曲已在已点列表中")
         }
         main.post {
@@ -3770,7 +3863,8 @@ class MainActivity : AppCompatActivity() {
             remoteStateVersion++
             saveState()
         }
-        return remoteOk(JSONObject().put("message", "点歌成功"), 201)
+        val message = if (ready) "已加入歌单" else "已加入歌单（正在后台下载）"
+        return remoteOk(JSONObject().put("message", message), 201)
     }
 
     private fun remoteQueueMutation(method: String, id: String): LocalRemoteServer.ApiResponse {
@@ -3894,10 +3988,21 @@ class MainActivity : AppCompatActivity() {
         else -> "online"
     }
 
+    private fun remoteDownloadState(song: Song, taskState: String): String {
+        if (taskState.startsWith("失败")) return "failed"
+        if (taskState.contains("暂停") || taskState.contains("中断")) return "paused"
+        if (SongOkDownloadManager.isActivelyDownloading(song) || taskState == "下载中") return "downloading"
+        if (SongOkDownloadManager.isQueued(song) || taskState == "排队中" || taskState == "等待" || taskState == "等待下载") {
+            return "queued"
+        }
+        return "none"
+    }
+
     @Throws(Exception::class)
-    private fun songJson(song: Song): JSONObject {
+    private fun songJson(song: Song, snapshot: RemoteSnapshot? = null): JSONObject {
         val item = JSONObject()
-        item.put("id", stableId(song))
+        val id = stableId(song)
+        item.put("id", id)
         item.put("title", song.title)
         item.put("singer", song.singer)
         item.put("category", song.category)
@@ -3908,6 +4013,14 @@ class MainActivity : AppCompatActivity() {
         // Display-only: distinguish OpenList (network-drive direct play) from online songs
         // that still need downloading. Does not change the meaning of "local".
         item.put("source", songSource(song, localFile))
+        val dlEntry = snapshot?.downloads?.get(id)
+        val downloadState = if (localFile) "none" else remoteDownloadState(song, dlEntry?.stateText.orEmpty())
+        val transfer = if (downloadState == "downloading") SongOkDownloadManager.transferStatus(song) else null
+        item.put("downloadState", downloadState)
+        item.put("downloadProgress", transfer?.first ?: dlEntry?.progress ?: 0)
+        item.put("downloadSpeed", transfer?.second ?: 0L)
+        item.put("queuePosition", if (downloadState == "queued") SongOkDownloadManager.queuePosition(song) else -1)
+        item.put("queued", snapshot?.queuedIds?.contains(id) == true)
         item.put("favorite", store.isFavorite(song))
         item.put("playCount", song.playCount)
         item.put("hasOriginal", hasUrl(song.originalUrl) || hasUrl(song.originalPath))
@@ -4340,7 +4453,7 @@ class MainActivity : AppCompatActivity() {
             })
             player!!.setOnCompletionListener(OnCompletionListener { mp: MediaPlayer? ->
                 status!!.setText("影片播放完成：" + file.getName())
-                if (autoNext && !orderQueue!!.isEmpty()) play(orderQueue.get(0))
+                if (autoNext) nextReadyQueuedSong()?.let { play(it) }
             })
             player!!.setVideoURI(Uri.fromFile(file))
         } catch (e: Exception) {
@@ -4677,6 +4790,25 @@ class MainActivity : AppCompatActivity() {
      * @param song 要播放的歌曲
      */
     fun playSong(song: Song?) {
+        if (song == null) return
+        if (!isSongReadyForQueue(song)) {
+            val id = stableId(song)
+            val progress = SongOkDownloadManager.transferStatus(song)?.first
+                ?: downloads.lastOrNull { stableId(it.song) == id }?.progress ?: 0
+            val pos = SongOkDownloadManager.queuePosition(song)
+            toast(
+                when {
+                    SongOkDownloadManager.isActivelyDownloading(song) ->
+                        "正在下载（$progress%），暂不可播放：${song.title}"
+                    pos > 0 ->
+                        "已在下载排队中（第 $pos 位），暂不可播放：${song.title}"
+                    else ->
+                        "歌曲尚未下载完成，暂不可播放：${song.title}"
+                }
+            )
+            if (!isDownloading(song)) downloadSong(song)
+            return
+        }
         play(song)
     }
 
@@ -5098,11 +5230,28 @@ class MainActivity : AppCompatActivity() {
             openListBrowser.show()
             return
         }
-        if (SongOkDownloadManager.isDownloading(song)) {
-            if (extraCallback != null) extraCallback.onDownloadStart(song)
+        val alreadyActiveOrQueued = if (storageChecked) {
+            val task = downloads.lastOrNull { stableId(it.song) == stableId(song) }
+            val cancelledDuringCleanup = task == null || task.state.contains("暂停") || task.state.startsWith("失败")
+            cancelledDuringCleanup || SongOkDownloadManager.isDownloading(song)
+        } else {
+            isDownloading(song)
+        }
+        if (alreadyActiveOrQueued) {
+            if (extraCallback != null && SongOkDownloadManager.isActivelyDownloading(song)) {
+                extraCallback.onDownloadStart(song)
+            }
             return
         }
         if (!store.downloadToOpenList && !storageChecked && autoDeleteSongs && isBelowReservedStorage()) {
+            val existingTask = downloads.firstOrNull { stableId(it.song) == stableId(song) }
+            if (existingTask == null) {
+                downloads.add(DownloadTask(song).apply { state = "排队中" })
+            } else {
+                existingTask.state = "排队中"
+                existingTask.progress = 0
+            }
+            refreshSongAdapter()
             io.execute {
                 purgeColdDownloadedFiles()
                 main.post {
@@ -5113,7 +5262,7 @@ class MainActivity : AppCompatActivity() {
         }
         persistDownload { stateDatabase.updateDownload(song, "queued", 0) }
         downloads.removeAll { stableId(it.song) == stableId(song) }
-        downloads.add(DownloadTask(song).apply { state = "等待" })
+        downloads.add(DownloadTask(song).apply { state = "排队中" })
         refreshSongAdapter()
         download(song, object : DownloadCallback {
             override fun onDownloadStart(song: Song) {
@@ -5126,6 +5275,8 @@ class MainActivity : AppCompatActivity() {
                         ?: DownloadTask(song).also { downloads.add(it) }
                     task.state = "下载中"
                     task.progress = 0
+                    main.removeCallbacks(downloadStatusTicker)
+                    main.post(downloadStatusTicker)
                     refreshSongAdapter()
                     if (currentTabIndex == 6) loadDownloadedList()
                     if (currentSong?.equals(song) == true && playbackPreparing) updateDownloadProgress(song, 0)
@@ -5182,20 +5333,51 @@ class MainActivity : AppCompatActivity() {
                             else refreshSongAdapter()
                         }
                     }
+                    val completedId = stableId(song)
+                    if (!song.path.isNullOrBlank()) {
+                        recentlyCompletedSongIds.remove(completedId)
+                        recentlyCompletedSongIds.add(completedId)
+                        while (recentlyCompletedSongIds.size > 50) {
+                            recentlyCompletedSongIds.remove(recentlyCompletedSongIds.first())
+                        }
+                    }
+                    val wasPreparingCurrent = playbackPreparing && currentSong?.let(::stableId) == completedId
+                    orderQueue?.forEach { queued ->
+                        if (stableId(queued) == completedId) {
+                            queued.path = song.path
+                            queued.openListServer = song.openListServer
+                            queued.openListPath = song.openListPath
+                            queued.sourceVoiceChannel = song.sourceVoiceChannel
+                        }
+                    }
                     toast(if (song.isOpenList() && localPath.isBlank()) "歌曲已保存到网盘" else "歌曲保存完成")
                     refreshSongAdapter()
-                    val shouldAddToQueue = pendingQueueSongIds.remove(stableId(song))
-                    pendingQueueCacheNames.remove(stableId(song))
+                    val shouldAddToQueue = pendingQueueSongIds.remove(completedId)
+                    pendingQueueCacheNames.remove(completedId)
+                    val queuedSong = orderQueue?.firstOrNull { stableId(it) == completedId }
                     Log.i(
                         TAG,
-                        "downloadComplete song=${stableId(song)} pendingQueue=$shouldAddToQueue " +
-                            "current=${currentSong?.let(::stableId)} preparing=$playbackPreparing path=$localPath",
+                        "downloadComplete song=$completedId pendingQueue=$shouldAddToQueue " +
+                            "inQueue=${queuedSong != null} current=${currentSong?.let(::stableId)} " +
+                            "preparing=$playbackPreparing path=$localPath",
                     )
-                    if (shouldAddToQueue) addReadySongToQueue(song)
-                    else persistRuntimeState()
+                    var autoPlayed = false
+                    if (shouldAddToQueue && queuedSong == null) addReadySongToQueue(song)
+                    else {
+                        persistRuntimeState()
+                        if (currentPage == "已点" || currentPage == "首页") renderQueue()
+                        if (queuedSong != null && PlaybackQueuePolicy.shouldAutoPlayCompleted(
+                                orderQueue.orEmpty(), ::stableId, completedId,
+                                currentSong?.let(::stableId), randomPlaybackActive
+                            )
+                        ) {
+                            autoPlayed = true
+                            play(queuedSong)
+                        }
+                    }
                     if (currentTabIndex == 6) loadDownloadedList()
-                    if (currentSong?.equals(song) == true && playbackPreparing) hideDownloadProgress()
-                    if (!shouldAddToQueue && currentSong?.equals(song) == true && playbackPreparing) {
+                    if (wasPreparingCurrent) hideDownloadProgress()
+                    if (!autoPlayed && !shouldAddToQueue && wasPreparingCurrent) {
                         if (song.isOpenList() && !song.hasLocalFile()) playOpenListSong(song)
                         else switchToLocalPlayback(song)
                     }
@@ -5209,19 +5391,26 @@ class MainActivity : AppCompatActivity() {
                 persistDownload { stateDatabase.updateDownload(song, "failed", 0, error = error) }
                 main.post(Runnable {
                     if (generation != downloadGeneration) return@Runnable
-                    val wasPendingQueue = pendingQueueSongIds.remove(stableId(song))
-                    pendingQueueCacheNames.remove(stableId(song))
+                    val failedId = stableId(song)
+                    val wasPendingQueue = pendingQueueSongIds.remove(failedId)
+                    pendingQueueCacheNames.remove(failedId)
+                    val unreadyInOrderQueue = !isSongReadyForQueue(song) &&
+                        orderQueue?.any { stableId(it) == failedId } == true
                     persistRuntimeState()
-                    val failedCurrent = playbackPreparing && currentSong?.let(::stableId) == stableId(song)
-                    if (failedCurrent || wasPendingQueue) orderQueue?.removeAll { stableId(it) == stableId(song) }
+                    val failedCurrent = playbackPreparing && currentSong?.let(::stableId) == failedId
+                    if (failedCurrent || wasPendingQueue || unreadyInOrderQueue) {
+                        orderQueue?.removeAll { stableId(it) == failedId }
+                        updateOrderBadge()
+                        if (currentPage == "已点" || currentPage == "首页") renderQueue()
+                    }
                     if (failedCurrent) {
                         playbackPreparing = false
                         currentSong = null
-                        orderQueue?.firstOrNull()?.let { play(it) }
+                        nextReadyQueuedSong()?.let { play(it) }
                     }
                     persistRuntimeState()
                     syncPlayerInfo()
-                    downloads.firstOrNull { stableId(it.song) == stableId(song) }?.let { task ->
+                    downloads.firstOrNull { stableId(it.song) == failedId }?.let { task ->
                         task.state = "失败:" + error
                         downloads.remove(task)
                         downloads.add(task)
@@ -5229,9 +5418,11 @@ class MainActivity : AppCompatActivity() {
                     refreshSongAdapter()
                     if (currentTabIndex == 6) loadDownloadedList()
                     if (currentSong?.equals(song) == true) hideDownloadProgress()
-                    Log.w(TAG, "downloadFailed song=${stableId(song)} error=$error")
+                    Log.w(TAG, "downloadFailed song=$failedId error=$error")
                     syncPlayerInfo()
-                    if (wasPendingQueue) toast("下载失败：$error；已跳过，可在下载列表重试或删除：${song.title}")
+                    if (wasPendingQueue || unreadyInOrderQueue) {
+                        toast("下载失败：$error；已跳过，可在下载列表重试或删除：${song.title}")
+                    }
                 })
             }
         }, source = openList, cloud = openList.takeIf { store.downloadToOpenList },
@@ -5253,12 +5444,20 @@ class MainActivity : AppCompatActivity() {
         }
         for (task in downloads) {
             val sameSong = task.song === song || stableId(task.song) == stableId(song)
-            val active = task.state == "等待" || task.state == "等待下载" ||
+            val active = task.state == "等待" || task.state == "等待下载" || task.state == "排队中" ||
                 task.state == "下载中" || task.state == "正在取消"
             if (sameSong && active) return true
         }
         return false
     }
+
+    private fun nextReadyQueuedSong(excludeId: String? = null): Song? =
+        PlaybackQueuePolicy.nextPlayableSong(
+            orderQueue.orEmpty(),
+            ::stableId,
+            ::isSongReadyForQueue,
+            excludeId,
+        )
 
     private fun playNext(fromCompletion: Boolean = false, allowRandom: Boolean = true) {
         // 单曲循环只影响自然播完；用户主动切歌始终进入下一首。
@@ -5295,20 +5494,31 @@ class MainActivity : AppCompatActivity() {
         }
         saveState()
         renderQueue()
-        // 播放下一首
-        if ((!fromCompletion || autoNext) && !orderQueue.isEmpty()) {
-            play(orderQueue.get(0))
-        } else if (autoNext && randomLocalAllowed && orderQueue.isEmpty()) {
+        // 播放下一首（跳过仍在下载/排队的歌曲，保留其在已点队列中，先播下一首已就绪的歌曲）
+        val nextReady = nextReadyQueuedSong()
+        if ((!fromCompletion || autoNext) && nextReady != null) {
+            play(nextReady)
+        } else if (autoNext && randomLocalAllowed && nextReady == null) {
             playRandomLocalSong()
         } else {
             randomPlaybackActive = false
             playbackPreparing = false
             playWhenPrepared = false
+            runCatching { player?.stopPlayback() }
             releaseVocalPlayer()
             currentSong = null
             clearLyrics()
             updateBottomBar(null, false)
-            if (status != null) status!!.setText("播放完成" + (if (orderQueue.isEmpty()) "" else "，点击播放继续"))
+            val waiting = orderQueue.firstOrNull()
+            if (status != null) {
+                status!!.setText(
+                    when {
+                        nextReady != null -> "播放完成，点击播放继续"
+                        waiting != null -> "等待下载完成后播放：${waiting.title}"
+                        else -> "播放完成"
+                    }
+                )
+            }
         }
     }
 
@@ -5347,7 +5557,7 @@ class MainActivity : AppCompatActivity() {
             val alternatives = allLocalSongs.filter { stableId(it) != previousSongId }
             val selected = (if (alternatives.isNotEmpty()) alternatives else allLocalSongs).randomOrNull()
             main.post {
-                if (requestSerial != randomLocalRequestSerial || orderQueue!!.isNotEmpty() || currentSong != null) {
+                if (requestSerial != randomLocalRequestSerial || nextReadyQueuedSong() != null || currentSong != null) {
                     return@post
                 }
                 if (selected != null) {
@@ -7239,7 +7449,7 @@ class MainActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) return
             syncPlayerInfo()
             refreshSongAdapter()
-            if (downloads.any { it.state in setOf("等待", "下载中") }) main.postDelayed(this, 1000L)
+            if (downloads.any { it.state in setOf("等待", "排队中", "下载中") }) main.postDelayed(this, 1000L)
         }
     }
 
@@ -7247,20 +7457,23 @@ class MainActivity : AppCompatActivity() {
         val current = currentSong?.let { song ->
             song.title.orEmpty() + song.singer?.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
         } ?: "未播放"
-        val currentIndex = currentSong?.let { orderQueue?.indexOf(it) } ?: -1
-        val next = when {
-            currentIndex >= 0 -> orderQueue?.getOrNull(currentIndex + 1)
-            currentSong == null -> orderQueue?.firstOrNull()
-            else -> orderQueue?.firstOrNull { currentSong?.equals(it) != true }
-        }?.let { song -> song.title.orEmpty() + song.singer?.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty() }
-            ?: "无"
-        val downloading = downloads.filter { it.state in setOf("等待", "下载中") }
+        val currentId = currentSong?.let(::stableId)
+        val nextSong = nextReadyQueuedSong(excludeId = currentId)
+            ?: orderQueue?.firstOrNull { currentId == null || stableId(it) != currentId }
+        val next = nextSong?.let { song ->
+            song.title.orEmpty() + song.singer?.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
+        } ?: "无"
+        val downloading = downloads.filter { it.state in setOf("等待", "排队中", "下载中") }
             .joinToString("    ") { task ->
-                val transfer = SongOkDownloadManager.transferStatus(task.song)
-                val rate = transfer?.second ?: 0L
-                val speed = if (rate >= 1_048_576L) String.format(Locale.ROOT, "%.1f MB/s", rate / 1_048_576.0)
-                    else String.format(Locale.ROOT, "%.0f KB/s", rate / 1024.0)
-                "正在下载${task.song.title}（${transfer?.first ?: task.progress}%） $speed"
+                if (SongOkDownloadManager.isActivelyDownloading(task.song) || task.state == "下载中") {
+                    val transfer = SongOkDownloadManager.transferStatus(task.song)
+                    val rate = transfer?.second ?: 0L
+                    val speed = if (rate >= 1_048_576L) String.format(Locale.ROOT, "%.1f MB/s", rate / 1_048_576.0)
+                        else String.format(Locale.ROOT, "%.0f KB/s", rate / 1024.0)
+                    "正在下载${task.song.title}（${transfer?.first ?: task.progress}%） $speed"
+                } else {
+                    "排队中：${task.song.title}"
+                }
             }
         val playback = if (currentSong == null && next == "无" && downloading.isNotEmpty()) ""
             else "当前：$current    下一首：$next"
@@ -10030,17 +10243,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun songRowState(song: Song): SongRowState {
-        val task = downloads.lastOrNull { stableId(it.song) == stableId(song) }
+        val id = stableId(song)
+        val task = downloads.lastOrNull { stableId(it.song) == id }
         val taskState = task?.state.orEmpty()
         val localFile = song.hasLocalFile()
+        val failed = taskState.startsWith("失败")
+        val paused = taskState.contains("暂停") || taskState.contains("中断")
+        val activeDownloading = !failed && !paused &&
+            (SongOkDownloadManager.isActivelyDownloading(song) || taskState == "下载中")
+        val queuedForDownload = !failed && !paused && !activeDownloading &&
+            (SongOkDownloadManager.isQueued(song) || taskState == "排队中" || taskState == "等待" || taskState == "等待下载")
         return SongRowState(
             current = currentSong?.equals(song) == true,
-            queued = orderQueue!!.contains(song) || pendingQueueSongIds.contains(stableId(song)),
+            queued = orderQueue?.any { stableId(it) == id } == true || pendingQueueSongIds.contains(id),
             local = localFile,
             source = songSource(song, localFile),
-            downloading = !taskState.startsWith("失败") && !taskState.contains("暂停") && isDownloading(song),
-            failed = taskState.startsWith("失败"),
-            paused = taskState.contains("暂停") || taskState.contains("中断"),
+            downloading = activeDownloading,
+            queuedForDownload = queuedForDownload,
+            failed = failed,
+            paused = paused,
             progress = SongOkDownloadManager.transferStatus(song)?.first ?: task?.progress ?: 0,
         )
     }
@@ -10122,7 +10343,14 @@ class MainActivity : AppCompatActivity() {
                 if (deleted) song.path = null
                 runCatching { stateDatabase.removeDownload(song) }
                 main.post {
-                    downloads.removeAll { stableId(it.song) == stableId(song) }
+                    val deletedId = stableId(song)
+                    recentlyCompletedSongIds.remove(deletedId)
+                    downloads.removeAll { stableId(it.song) == deletedId }
+                    if (orderQueue?.removeAll { stableId(it) == deletedId && currentSong?.let(::stableId) != deletedId } == true) {
+                        updateOrderBadge()
+                        if (currentPage == "已点" || currentPage == "首页") renderQueue()
+                        syncPlayerInfo()
+                    }
                     refreshLibrary {
                         if (browseMode == "downloads") loadDownloadedList() else reloadCurrentBrowsePage()
                     }
@@ -10274,20 +10502,58 @@ class MainActivity : AppCompatActivity() {
             showIgebaAccountDialog { refreshSongAdapter() }
             return
         }
-        if (orderQueue!!.contains(song)) {
-            toast("已在列表中: " + song.title)
+        val id = stableId(song)
+        val alreadyQueued = orderQueue?.any { stableId(it) == id } == true
+        if (alreadyQueued) {
+            val progress = SongOkDownloadManager.transferStatus(song)?.first
+                ?: downloads.lastOrNull { stableId(it.song) == id }?.progress ?: 0
+            val pos = SongOkDownloadManager.queuePosition(song)
+            toast(
+                when {
+                    isSongReadyForQueue(song) -> "已在列表中: ${song.title}"
+                    SongOkDownloadManager.isActivelyDownloading(song) ->
+                        "已在已点中，正在下载（$progress%）：${song.title}"
+                    pos > 0 ->
+                        "已在已点中，下载排队第 $pos 位：${song.title}"
+                    isDownloading(song) ->
+                        "已在已点中，等待下载：${song.title}"
+                    else -> {
+                        downloadSong(song)
+                        "已在已点中，重新开始下载：${song.title}"
+                    }
+                }
+            )
             return
         }
         if (!isSongReadyForQueue(song)) {
-            val id = stableId(song)
-            val newlyPending = pendingQueueSongIds.add(id)
-            pendingQueueCacheNames[id] = getLocalFile(song).name
-            persistRuntimeState()
+            orderQueue!!.add(song)
+            song.playCount++
+            if (::stateDatabase.isInitialized) runCatching {
+                stateIo.execute { stateDatabase.markSongClicked(song) }
+            }
+            val alreadyDownloading = isDownloading(song)
+            if (!alreadyDownloading) downloadSong(song)
+            saveState()
+            updateOrderBadge()
+            if (currentPage == "已点" || currentPage == "首页") renderQueue()
+            val pos = SongOkDownloadManager.queuePosition(song)
+            val progress = SongOkDownloadManager.transferStatus(song)?.first
+                ?: downloads.lastOrNull { stableId(it.song) == id }?.progress ?: 0
+            val hasOtherActiveDownload = downloads.any {
+                stableId(it.song) != id && it.state in setOf("等待", "排队中", "下载中")
+            }
             toast(
-                if (newlyPending) "正在下载，完成后自动加入已点：${song.title}"
-                else "歌曲正在下载，尚未进入已点：${song.title}",
+                when {
+                    SongOkDownloadManager.isActivelyDownloading(song) ->
+                        "已点（下载中 $progress%，暂不可播放）：${song.title}"
+                    hasOtherActiveDownload && pos > 0 ->
+                        "已点（下载排队第 $pos 位，暂不可播放）：${song.title}"
+                    hasOtherActiveDownload ->
+                        "已点（排队下载中，暂不可播放）：${song.title}"
+                    else ->
+                        "已点（开始下载，暂不可播放）：${song.title}"
+                }
             )
-            if (!isDownloading(song)) downloadSong(song)
             refreshSongAdapter()
             syncPlayerInfo()
             return
@@ -10299,9 +10565,10 @@ class MainActivity : AppCompatActivity() {
         song.isOpenList() || isYcSong(song) || SongOkDownloadManager.isDownloaded(song) || song.hasLocalFile()
 
     private fun addReadySongToQueue(song: Song) {
-        if (orderQueue!!.contains(song)) return
-        val wasQueueEmpty = orderQueue!!.isEmpty()
-        orderQueue.add(song)
+        val id = stableId(song)
+        if (orderQueue?.any { stableId(it) == id } == true) return
+        val shouldStartNow = currentSong == null || randomPlaybackActive
+        orderQueue!!.add(song)
         song.playCount++
         if (::stateDatabase.isInitialized) runCatching {
             stateIo.execute { stateDatabase.markSongClicked(song) }
@@ -10310,7 +10577,7 @@ class MainActivity : AppCompatActivity() {
         updateOrderBadge()
         if (currentPage == "已点" || currentPage == "首页") renderQueue()
         toast("已点: " + song.title + (if (song.singer != null) " - " + song.singer else ""))
-        if (wasQueueEmpty) play(song)
+        if (shouldStartNow) play(song)
         refreshSongAdapter()
         syncPlayerInfo()
     }
