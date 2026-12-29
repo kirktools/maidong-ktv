@@ -8644,7 +8644,7 @@ class MainActivity : AppCompatActivity() {
             SettingsEntry(
                 R.drawable.ott_ic_data_upgrade,
                 "应用更新",
-                "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitee Release",
+                "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：GitHub Release (kirktools/maidong-ktv)",
                 "检查更新",
             ) { checkAppUpdate(true) },
             SettingsEntry(R.drawable.ott_ic_about_us, "关于", actionText = "查看") { showAboutDialog() },
@@ -9733,7 +9733,8 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("关于麦动")
             .setMessage(
-                "power by 抖音@杨家三郎\n" +
+                "原作者：杨家三郎（gitee.com/yangyachao-X/maidong-ktv）\n" +
+                    "衍生维护：kirktools（github.com/kirktools/maidong-ktv）\n" +
                     "此软件免费开源，请勿付费获取\n" +
                     "版本：" + BuildConfig.VERSION_NAME
             )
