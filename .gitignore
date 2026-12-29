@@ -13,13 +13,16 @@ app/release/
 captures/
 **/captures/
 *.xml.bak
-gradle.properties
+.local/
+.build/
 
 
 # Temp files
 tools/__pycache__/
 **/__history/
 *.jks
+*.keystore
+*.p12
 
 # Downloaded decoder regression media
 app/src/debug/assets/decoder-samples/*.mkv

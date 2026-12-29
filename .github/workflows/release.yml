@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v3.0.5); defaults to v<versionName>"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Run privacy check, JS syntax check, and unit tests
+        run: |
+          python3 scripts/check-public-content.py
+          node --check app/src/main/assets/mobile/app.js
+          ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Resolve release version and tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION=$(python3 -c 'import re,pathlib; print(re.search(r"versionName\s+\"([^\"]+)\"", pathlib.Path("app/build.gradle").read_text(encoding="utf-8")).group(1))')
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${VERSION}"
+          fi
+          if [[ "${TAG}" != "v${VERSION}" ]]; then
+            echo "Error: tag '${TAG}' must match 'v${VERSION}' from app/build.gradle" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Decode signing keystore and build release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${SIGNING_STORE_PASSWORD}" || -z "${SIGNING_KEY_ALIAS}" || -z "${SIGNING_KEY_PASSWORD}" ]]; then
+            echo "Error: missing ANDROID_KEYSTORE_* repository secrets." >&2
+            exit 1
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.jks"
+          trap 'rm -f "${KEYSTORE_FILE}"' EXIT
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+          export SIGNING_STORE_FILE="${KEYSTORE_FILE}"
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Package release assets and checksum
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          APK_NAME="maidong-ktv-${VERSION}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          cp LICENSE dist/LICENSE
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          APK_NAME="maidong-ktv-${VERSION}-release.apk"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          cat > "${NOTES_FILE}" <<'EOF'
+          ### 安装与升级提示
+
+          - **首次从原上游版本（yangyachao-X）切换至本分支正式版**：因签名证书不同，Android 系统会提示签名冲突，请**先卸载旧版再安装本 APK**（`/sdcard/MaidongKTV` 下已下载的歌曲和缓存不受影响，重新登录 i歌霸账号即可）。
+          - **本分支后续版本**：可直接在应用内检测到更新并覆盖安装，无需卸载。
+          EOF
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" "dist/LICENSE" --clobber
+          else
+            gh release create "${TAG}" "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" "dist/LICENSE" \
+              --target "${GITHUB_SHA}" \
+              --title "麦动 KTV ${VERSION}" \
+              --notes-file "${NOTES_FILE}" \
+              --generate-notes
+          fi

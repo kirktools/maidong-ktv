@@ -33,13 +33,21 @@
 - **Playback**: Windowed & full-screen playback, Media3 ExoPlayer / FFmpeg engines, vocal/accompaniment switching, seeking, audio sync, and song title overlays.
 - **Storage**: Local cache (`/storage/emulated/0/MaidongKTV/video/cloud-song`), removable USB drives (`docs/usb-song-import.md`), and OpenList cloud drives (`docs/openlist.md`).
 
+## Installation & Upgrade Notes
+
+- **First-time migration from upstream (`yangyachao-X`)**: Because this fork uses its own release signing certificate, Android requires uninstalling the upstream build once before installing this fork's release APK. Existing songs and caches under `/storage/emulated/0/MaidongKTV` are preserved.
+- **Subsequent updates**: Future releases from this repository support in-app updates via [GitHub Releases](https://github.com/kirktools/maidong-ktv/releases) with direct in-place upgrades.
+
 ## Local Build & Tests
 
 Requires JDK 17 and Android SDK (`compileSdk 35`, `NDK 27.0.12077973`):
 
 ```bash
-./gradlew testDebugUnitTest -Pandroid.useAndroidX=true
-./gradlew assembleDebug -Pandroid.useAndroidX=true
+make help               # List available tasks
+make check              # Public-content privacy check + JS check + unit tests
+make dev TV=<TV_IP>     # Build DEV-badged debug APK and install via ADB
+make release-dry-run    # Preview next release version and tag
+make release            # Bump version, tag vX.Y.Z, and push to trigger GitHub Release
 ```
 
 ## Credits

@@ -51,20 +51,21 @@
 - 联网仅用于：曲库索引更新、已登录曲库账号鉴权与媒体下载、OpenList 网盘直读/上传、以及启动/手动检查 [GitHub Releases](https://github.com/kirktools/maidong-ktv/releases) 更新。
 - 手机点歌服务仅监听局域网本地端口，不经由公网中转。
 
+## 安装与升级提示
+
+- **首次从原上游版本（yangyachao-X）切换至本仓库正式版**：因签名证书不同，Android 系统不允许直接覆盖安装，请**先卸载旧版再安装本仓库正式版 APK**（`/storage/emulated/0/MaidongKTV` 中已下载的歌曲与缓存不受影响，仅需重新登录曲库账号）。
+- **本仓库后续版本**：应用启动或在设置中检查更新会自动拉取 [GitHub Releases](https://github.com/kirktools/maidong-ktv/releases) 并支持直接覆盖安装，无需再次卸载。
+
 ## 本地开发与构建
 
-需本机安装 JDK 17 与 Android SDK（`compileSdk 35`、`NDK 27.0.12077973`）：
+需本机安装 JDK 17 与 Android SDK（`compileSdk 35`、`NDK 27.0.12077973`），推荐使用 `Makefile` 统一入口（底层调用标准 `./gradlew`）：
 
 ```bash
-# 运行单元测试
-./gradlew testDebugUnitTest -Pandroid.useAndroidX=true
-
-# 构建测试版 APK（包名 com.local.ktv.qa，带 DEV 图标，与正式版并存）
-./gradlew assembleDebug -Pandroid.useAndroidX=true
-
-# 通过 ADB 安装测试版到电视
-adb connect <电视IP>:5555
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+make help               # 查看全部命令
+make check              # 公开内容隐私自检 + JS 语法检查 + 单元测试
+make dev TV=<电视IP>     # 构建带 DEV 图标的测试版（com.local.ktv.qa）并自动 ADB 安装
+make release-dry-run    # 发版预演（BUMP=patch|minor|major，不改文件不推送）
+make release            # 确认后递增版本、打 vX.Y.Z tag 并推送触发 GitHub Release
 ```
 
 ## 上游致谢

@@ -37,13 +37,16 @@ android {
     // 回归媒体保存在应用测试目录，不打包进交付 APK。
 
 
-    // 签名配置:使用已有的 ktv_keystore.jks
+    // 签名配置：优先读取环境变量，禁止在源码中硬编码密钥或明文密码
     signingConfigs {
         release {
-            storeFile rootProject.file("ktv_keystore.jks")
-            storePassword "123456"
-            keyAlias "ktv"
-            keyPassword "123456"
+            def keystorePath = System.getenv("SIGNING_STORE_FILE") ?: ""
+            if (keystorePath) {
+                storeFile rootProject.file(keystorePath)
+                storePassword System.getenv("SIGNING_STORE_PASSWORD") ?: ""
+                keyAlias System.getenv("SIGNING_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("SIGNING_KEY_PASSWORD") ?: ""
+            }
         }
     }
 
@@ -53,7 +56,9 @@ android {
             ndk { abiFilters "armeabi-v7a", "arm64-v8a" }
             minifyEnabled true
             shrinkResources true
-            signingConfig signingConfigs.release
+            if (System.getenv("SIGNING_STORE_FILE")) {
+                signingConfig signingConfigs.release
+            }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
@@ -107,4 +112,21 @@ dependencies {
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.json:json:20240303"
 
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def needsReleaseSigning = graph.allTasks.any { task ->
+        task.project == project && (task.name == "assembleRelease" || task.name == "bundleRelease")
+    }
+    if (needsReleaseSigning) {
+        def required = ["SIGNING_STORE_FILE", "SIGNING_STORE_PASSWORD", "SIGNING_KEY_ALIAS", "SIGNING_KEY_PASSWORD"]
+        def missing = required.findAll { !(System.getenv(it)?.trim()) }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Release build requires signing env vars: ${missing.join(', ')}")
+        }
+        def ks = rootProject.file(System.getenv("SIGNING_STORE_FILE"))
+        if (!ks.isFile()) {
+            throw new GradleException("Signing keystore file not found: ${ks.absolutePath}")
+        }
+    }
 }
