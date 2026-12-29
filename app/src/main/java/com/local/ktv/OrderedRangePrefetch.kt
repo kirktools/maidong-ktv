@@ -34,11 +34,11 @@ internal class TransferRate {
     }
 }
 
-/** 探测和分片共用配额。503 后本批次剩余请求串行执行。 */
+/** 探测和分片共用配额。严格单歌单连接串行下载，503 时退避重试。 */
 internal class RangeBudget {
     companion object {
-        const val TOTAL = 2
-        const val PER_SONG = 2
+        const val TOTAL = 1
+        const val PER_SONG = 1
     }
     private val monitor = java.lang.Object()
     private val songs = mutableSetOf<Any>()

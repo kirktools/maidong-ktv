@@ -11,11 +11,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class OrderedRangePrefetchTest {
-    @Test fun sharesSlotsAndFallsBackAfterBusy() {
+    @Test fun enforcesSingleSongSingleReaderAndRetriesAfterBusy() {
         val budget = RangeBudget()
+        assertEquals(1, RangeBudget.TOTAL)
+        assertEquals(1, RangeBudget.PER_SONG)
         budget.song("a", { false }) {
-            assertEquals(2, budget.limit())
-            budget.song("b", { false }) { assertEquals(1, budget.limit()) }
+            assertEquals(1, budget.limit())
             var attempts = 0
             val result = budget.request("a", { false }) {
                 if (attempts++ == 0) throw MediaBusy()
@@ -24,7 +25,7 @@ class OrderedRangePrefetchTest {
             assertEquals(1, result)
             assertEquals(2, attempts)
         }
-        assertEquals(2, budget.limit())
+        assertEquals(1, budget.limit())
     }
 
     @Test fun rateDropsOldSamplesAndReturnsToZero() {
@@ -37,47 +38,22 @@ class OrderedRangePrefetchTest {
         assertEquals(0L, rate.bytesPerSecond(5_000_000_000L))
     }
 
-    @Test fun singleSongCanUseTwoReadersAndRefillAfterQuotaChange() {
+    @Test fun singleSongTransfersSequentiallyWithSingleReader() {
         val workers = Executors.newFixedThreadPool(2)
-        val ready = CountDownLatch(2)
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
         val commits = mutableListOf<Long>()
-        var limit = 2
         try {
             OrderedRangePrefetch.transfer(0, 20, 1, workers, { false }, { start, _ ->
-                ready.countDown()
-                check(ready.await(5, TimeUnit.SECONDS))
-                start
+                val current = active.incrementAndGet()
+                peak.updateAndGet { maxOf(it, current) }
+                try { start } finally { active.decrementAndGet() }
             }, { start, _, data ->
                 assertEquals(start, data)
                 commits += start
-                limit = if (start < 10) 1 else 2
-            }, { limit })
+            }, { RangeBudget.PER_SONG })
             assertEquals((0L until 20L).toList(), commits)
-        } finally { workers.shutdownNow() }
-    }
-    @Test fun outOfOrderRepliesStillCommitContiguouslyAndKeepTwoReaders() {
-        val workers = Executors.newFixedThreadPool(4)
-        val secondFinished = CountDownLatch(1)
-        val firstStarted = CountDownLatch(1)
-        val active = AtomicInteger()
-        val maximum = AtomicInteger()
-        val committed = mutableListOf<Long>()
-        try {
-            OrderedRangePrefetch.transfer(0, 25, 10, workers, { false }, { start, stop ->
-                val count = active.incrementAndGet()
-                maximum.updateAndGet { maxOf(it, count) }
-                try {
-                    if (start == 0L) { firstStarted.countDown(); assertTrue(secondFinished.await(2, TimeUnit.SECONDS)) }
-                    if (start == 10L) { assertTrue(firstStarted.await(2, TimeUnit.SECONDS)); secondFinished.countDown() }
-                    ByteArray((stop - start).toInt()) { start.toByte() }
-                } finally { active.decrementAndGet() }
-            }, { start, stop, data ->
-                committed += start
-                assertEquals(stop - start, data.size.toLong())
-                assertTrue(data.all { it == start.toByte() })
-            }, limit = { 2 })
-            assertEquals(listOf(0L, 10L, 20L), committed)
-            assertEquals(2, maximum.get())
+            assertEquals(1, peak.get())
         } finally { workers.shutdownNow() }
     }
 
@@ -132,77 +108,76 @@ class OrderedRangePrefetchTest {
             assertEquals(1, writes.get())
         } finally { workers.shutdownNow() }
     }
-    @Test fun twoSongsKeepOneReaderEachAndRetryWithoutMissingBytes() {
+    @Test fun twoSongsRunSeriallyWithOneReaderAndRetryWithoutMissingBytes() {
         val gate = RangeBudget()
         val jobs = Executors.newFixedThreadPool(2)
         val readers = Executors.newFixedThreadPool(2)
-        val started = CountDownLatch(2)
-        val firstReads = CountDownLatch(2)
+        val chunk = 2 * 1024 * 1024
         val busy = AtomicBoolean(true)
-        val active = AtomicInteger()
-        val peak = AtomicInteger()
+        val activeSongs = AtomicInteger()
+        val peakSongs = AtomicInteger()
+        val activeReaders = AtomicInteger()
+        val peakReaders = AtomicInteger()
         try {
-            val results = listOf(54078585L, 31190178L).map { size ->
+            val results = listOf(5407858L, 3119017L).map { size ->
                 jobs.submit<Boolean> {
                     gate.song(size, { false }) {
-                        started.countDown()
-                        check(started.await(5, TimeUnit.SECONDS))
-                        val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        val expected = java.security.MessageDigest.getInstance("SHA-256")
-                        var written = 0L
-                        OrderedRangePrefetch.transfer(0, size, 2097152, readers, { false },
-                            { start, stop ->
-                                gate.request(size, { false }) {
-                                    val count = active.incrementAndGet()
-                                    try {
-                                        peak.updateAndGet { maxOf(it, count) }
-                                        if (start == 0L) {
-                                            firstReads.countDown()
-                                            check(firstReads.await(5, TimeUnit.SECONDS))
-                                            if (busy.compareAndSet(true, false)) throw MediaBusy()
-                                        } else check(count == 1)
-                                        ByteArray((stop - start).toInt()) { ((start / 2097152) + it).toByte() }
-                                    } finally { active.decrementAndGet() }
-                                }
-                            },
-                            { start, stop, data ->
-                                check(start == written)
-                                digest.update(data)
-                                expected.update(ByteArray((stop - start).toInt()) { ((written / 2097152) + it).toByte() })
-                                written = stop
-                            }, gate::limit)
-                        written == size && digest.digest().contentEquals(expected.digest())
+                        val songCount = activeSongs.incrementAndGet()
+                        peakSongs.updateAndGet { maxOf(it, songCount) }
+                        try {
+                            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                            val expected = java.security.MessageDigest.getInstance("SHA-256")
+                            var written = 0L
+                            OrderedRangePrefetch.transfer(0, size, chunk, readers, { false },
+                                { start, stop ->
+                                    gate.request(size, { false }) {
+                                        val count = activeReaders.incrementAndGet()
+                                        try {
+                                            peakReaders.updateAndGet { maxOf(it, count) }
+                                            if (start == 0L && busy.compareAndSet(true, false)) throw MediaBusy()
+                                            check(count == 1)
+                                            ByteArray((stop - start).toInt()) { ((start / chunk) + it).toByte() }
+                                        } finally { activeReaders.decrementAndGet() }
+                                    }
+                                },
+                                { start, stop, data ->
+                                    check(start == written)
+                                    digest.update(data)
+                                    expected.update(ByteArray((stop - start).toInt()) { ((written / chunk) + it).toByte() })
+                                    written = stop
+                                }, gate::limit)
+                            written == size && digest.digest().contentEquals(expected.digest())
+                        } finally { activeSongs.decrementAndGet() }
                     }
                 }
             }
             results.forEach { assertTrue(it.get(20, TimeUnit.SECONDS)) }
-            assertEquals(2, peak.get())
+            assertEquals(1, peakSongs.get())
+            assertEquals(1, peakReaders.get())
             assertFalse(busy.get())
         } finally {
             readers.shutdownNow()
             jobs.shutdownNow()
         }
     }
-    @Test fun thirdSongWaitsAndCancelledQueueEntryDoesNotStart() {
+    @Test fun secondSongWaitsAndCancelledQueueEntryDoesNotStart() {
         val gate = RangeBudget()
         val pool = Executors.newSingleThreadExecutor()
         val waiting = CountDownLatch(1)
         try {
-            gate.song("first", { false }) {
-                val third = gate.song("second", { false }) {
-                    val pending = pool.submit<Int> {
-                        gate.song("third", { waiting.countDown(); false }) { gate.limit() }
-                    }
-                    assertTrue(waiting.await(2, TimeUnit.SECONDS))
-                    assertFalse(pending.isDone)
-                    pending
+            val second = gate.song("first", { false }) {
+                val pending = pool.submit<Int> {
+                    gate.song("second", { waiting.countDown(); false }) { gate.limit() }
                 }
-                assertEquals(1, third.get(2, TimeUnit.SECONDS))
+                assertTrue(waiting.await(2, TimeUnit.SECONDS))
+                assertFalse(pending.isDone)
                 assertThrows(IOException::class.java) {
                     gate.song("cancelled", { true }) { fail("取消后不应启动") }
                 }
-                assertEquals(2, gate.limit())
+                assertEquals(1, gate.limit())
+                pending
             }
+            assertEquals(1, second.get(2, TimeUnit.SECONDS))
         } finally { pool.shutdownNow() }
     }
 }

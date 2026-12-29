@@ -251,15 +251,30 @@ object SongOkDownloadManager {
             val code=connection.responseCode
             synchronized(job) { job.headerNanos += System.nanoTime() - requestStarted; job.requests++ }
             if (code == 503) {
-                android.util.Log.w("SongOkDownload", "媒体 HTTP 503，切换为单连接并退避重试")
+                android.util.Log.w("SongOkDownload", "媒体 HTTP 503，退避重试")
                 throw MediaBusy()
             }
             if(code != 206) {
-                val detail = connection.errorStream?.use { input ->
-                    val data = ByteArray(512); val count = input.read(data)
-                    if (count > 0) String(data, 0, count, Charsets.UTF_8) else ""
-                }.orEmpty()
-                throw MediaHttpException(code, if (detail.contains("expired", true)) "URL expired" else connection.responseMessage.orEmpty())
+                val rawBody = connection.errorStream?.use { input ->
+                    val data = ByteArray(512)
+                    var offset = 0
+                    while (offset < data.size) {
+                        val count = input.read(data, offset, data.size - offset)
+                        if (count <= 0) break
+                        offset += count
+                    }
+                    if (offset > 0) String(data, 0, offset, Charsets.UTF_8) else ""
+                }.orEmpty().replace(Regex("\\s+"), " ").trim()
+                val reason = connection.responseMessage.orEmpty().replace(Regex("\\s+"), " ").trim()
+                val cleanBody = if (rawBody.startsWith("<")) "" else rawBody.take(80)
+                val detail = when {
+                    rawBody.contains("expired", true) || reason.contains("expired", true) -> "URL expired"
+                    reason.isNotEmpty() && cleanBody.isNotEmpty() -> "$reason ($cleanBody)"
+                    reason.isNotEmpty() -> reason
+                    else -> cleanBody
+                }
+                android.util.Log.w("SongOkDownload", "媒体请求异常 code=$code range=$start-$wireEnd detail=$detail body=${rawBody.take(200)}")
+                throw MediaHttpException(code, detail)
             }
             val readStarted = System.nanoTime()
             val range=MediaRangeProtocol.parse(connection.getHeaderField("Content-Range"),start)
