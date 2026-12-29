@@ -1,87 +1,77 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/ktv_logo.png" width="140" alt="麦动 KTV Logo">
+  <img src="app/src/main/res/drawable-nodpi/ktv_logo.png" width="128" alt="麦动 KTV Logo">
 </p>
 
 <h1 align="center">麦动 KTV</h1>
 
-<p align="center">面向 Android TV 点歌的 KTV 应用</p>
+<p align="center">面向 Android TV 的本地与在线点歌 KTV 应用</p>
 
-<p align="center">遥控器与手机点歌 · i歌霸与 YC 曲库 · 本地、U 盘及网盘播放</p>
+<p align="center">
+  <a href="https://github.com/kirktools/maidong-ktv/releases/latest">下载最新版本</a> ·
+  <a href="https://github.com/kirktools/maidong-ktv/releases">更新日志</a> ·
+  <a href="https://gitee.com/yangyachao-X/maidong-ktv">上游原项目</a> ·
+  <a href="README.en.md">English</a>
+</p>
 
-## ⚠️ 严正声明 (Important Notice)
+> **衍生维护与非商用声明**
+>
+> 本仓库基于 **杨家三郎（yangyachao-X）** 开源的 [maidong-ktv](https://gitee.com/yangyachao-X/maidong-ktv)（3.0.4）进行个人维护与体验优化。
+> 本软件（含源码与 APK）**完全免费开源、严禁任何形式的营利性/商业使用**（包括打包售卖、硬件预装、收费技术支持或商业运营）。完整条款见 [LICENSE](./LICENSE)。
 
-本软件是**完全免费且公开源码**的个人学习与技术交流项目。
+## 本仓库维护改动
 
-- **【禁止任何形式的营利性使用】**：本软件（包括源码和编译后的 APK）严禁任何商家或个人进行打包售卖、硬件预装、收费技术支持或商业运营。
-- **【侵权必究】**：如果您是付费购买的本软件，说明您已被骗，请立即向平台举报商家并退款。
-- 完整授权条款请参见项目根目录下的 [LICENSE](./LICENSE) 文件。
+- **i歌霸单连接串行下载**：改为严格单歌单连接串行（`TOTAL=1` / `PER_SONG=1`），避免并发连接触发上游 `HTTP 403` 风控，同时完善非 206 响应头与错误体诊断。
+- **点歌与下载排队体验**：防重复点击/重复下载；列表与顶栏明确区分「下载中 X%」与「排队中」；未下载歌曲直接进入「已点」列表（暂不可播），轮到它播放时自动保留位置并顺延播放队列中下一首可播歌曲。
+- **手机扫码点歌实时进度**：手机端页签随 1.5s 心跳实时更新 `下载中 X% · 速度`、`排队中 #N`、`已暂停`、`下载失败` 与 `本地` 状态，已点页按真实正在播放歌曲标注。
+- **测试版隔离（DEV）**：`debug` 构建使用独立包名 `com.local.ktv.qa`、名称 `麦动 DEV` 及带 `DEV` 徽标的图标与电视横幅，可与正式版同机并存。
+- **应用内更新源**：应用内检查更新切换至本仓库 [GitHub Releases](https://github.com/kirktools/maidong-ktv/releases)，并按构建变体严格匹配对应 APK。
 
-## 3.X  --由于上游歌源的限制，后续不再进行针对i歌霸的修复
+## 核心功能
 
-- 「设置 → 数据设置 → 曲库来源」可切换 i歌霸和 YC。首次启动使用内置 i歌霸目录，之后恢复上次选择。数据设置中的「更新」检查当前曲库的版本。
-- 登录另一套曲库的账号后，可以立即切换或继续使用当前曲库，两种选择均保留登录态。YC 注册后自动登录，勾选「加密保存密码」后可在重启时自动登录。
-- 切换成功后停止旧播放、清空已点和待入队歌曲，并取消未完成的下载。已下载歌曲继续保留。
-- YC 索引完整载入后显示 100%，更新失败时保留当前索引。3.X 修复了切回 i歌霸后歌曲页空白和需要重复确认的问题。
-
-## 曲库和点歌
+### 曲库与点歌
 
 | 来源 | 使用方式 |
 | --- | --- |
-| i歌霸 | 内置目录可以离线浏览。在线歌曲需要登录账号并下载，下载完成后自动加入已点。 |
-| YC | 首次使用需要登录并下载索引。载入索引后在本机检索，点歌后在线流式播放。当前版本的 YC 歌曲仅支持在线播放。 |
-| 本地、U 盘与 OpenList | 本地和 U 盘歌曲从文件播放，OpenList 歌曲可从网盘直读。三种来源可在本地列表及检索入口使用。 |
+| **i歌霸** | 内置目录（81,801 曲 / 4,807 歌手 / 63 分类 / 7 榜单）可离线浏览；在线歌曲需登录 i歌霸账号后单连接缓存播放。 |
+| **YC** | 首次使用需登录并下载索引，在本地检索、点歌后在线流式解密播放。 |
+| **本地 / U 盘 / OpenList** | 本地与 U 盘文件直接播放，OpenList 支持网盘直读；三种来源统一参与检索与点播。 |
 
-- 支持 TV 遥控器操作和手机扫码点歌，可按歌名、歌手、首字母和语种查找歌曲。
-- 支持已点、已唱、常唱和收藏，以及批量点歌和队列置顶。已下载文件可直接点播。
-- 内置 i歌霸目录包含 81,801 首歌曲、4,807 位歌手、63 个分类歌单和 7 个排行榜。在线更新后数量以应用内显示为准。歌手图片通过独立索引加载。
+- 支持 TV 遥控器完整焦点导航与手机扫码点歌（歌名、歌手、拼音首字母、语种筛选）。
+- 支持已点、已唱、常唱、收藏、批量点歌与队列置顶。
 
-## 播放与设置
+### 播放、下载与存储
 
-- 支持小窗和全屏播放、切歌、重唱、进度跳转、原唱与伴唱切换，以及自动全屏、音画同步和歌曲片头字幕。
-- 播放设置可选择自动、ExoPlayer 或 FFmpeg。自动模式优先使用 ExoPlayer，必要时切换解码路径。YC 加密流由 ExoPlayer 流式解密播放。
-- 手机点歌二维码可在菜单中打开，也可在设置中开启播放页的二维码。
+- 支持小窗/全屏播放、切歌、重唱、进度跳转、原伴唱切换、音画同步与片头字幕；播放引擎可选自动、ExoPlayer 或 FFmpeg。
+- 支持后台下载、断点续传、失败重试与自动清理旧缓存；本机默认保存目录为 `/storage/emulated/0/MaidongKTV/video/cloud-song`，U 盘目录为所选卷根目录下的 `maidongktv/video/cloud-song`。
+- U 盘/内存卡使用详见 [U 盘与内存卡说明](docs/usb-song-import.md)；网盘配置详见 [OpenList 设置说明](docs/openlist.md)。
 
-## 下载与存储
+## 隐私与联网边界
 
-- 支持后台下载、进度显示、断点续传和失败重试。下载默认保存到本机，也可选择 U 盘或配置好的 OpenList 网盘。U 盘不可用或空间不足时回退到本机。
-- 本机歌曲保存目录为 `/storage/emulated/0/MaidongKTV/video/cloud-song`，U 盘保存目录为所选卷根目录下的 `maidongktv/video/cloud-song`。
-- 应用下载的编号文件按曲库元数据识别。外部导入的歌曲可使用 `歌手-歌名.扩展名` 命名。
-- 启用「自动删歌」后，应用按预留空间设置清理较久未使用的本地下载，并保留当前播放和已点歌曲。「重置曲库」会清理本机缓存和已下载歌曲，并恢复随包提供的 i歌霸数据库。
+- 本地运行为主，无第三方统计埋点或广告 SDK。
+- 联网仅用于：曲库索引更新、已登录曲库账号鉴权与媒体下载、OpenList 网盘直读/上传、以及启动/手动检查 [GitHub Releases](https://github.com/kirktools/maidong-ktv/releases) 更新。
+- 手机点歌服务仅监听局域网本地端口，不经由公网中转。
 
-## 安装与更新
+## 本地开发与构建
 
-应用启动时检查 Gitee Release，发现高于当前版本的标签及 APK 附件时，可在应用内下载并打开系统安装器。曲库更新在「设置 → 数据设置 → 曲库」中单独进行。 [Gitee 版本发布页](https://gitee.com/yangyachao-X/maidong-ktv/releases)
+需本机安装 JDK 17 与 Android SDK（`compileSdk 35`、`NDK 27.0.12077973`）：
 
-## U 盘使用
+```bash
+# 运行单元测试
+./gradlew testDebugUnitTest -Pandroid.useAndroidX=true
 
-1. 插入 U 盘，在数据设置中选择 U 盘存储；有多个卷时选择对应卷，不需要手动挑选子目录。
-2. 下载保存使用所选卷的 `maidongktv/video/cloud-song` 目录。手动拷贝歌曲也放入该目录，使用“U 盘加歌”中的“立即加歌”扫描。
-3. 扫描完成后显示新增歌曲数量；扫描到歌曲后可以进入本地列表点播。
-4. 默认使用本地存储。选择 U 盘后，如果未插入、不可写或空间不足，当前下载回退本地；保留 U 盘偏好，重新可用时后续任务可以继续使用 U 盘。
+# 构建测试版 APK（包名 com.local.ktv.qa，带 DEV 图标，与正式版并存）
+./gradlew assembleDebug -Pandroid.useAndroidX=true
 
-系统已挂载且应用可读取的可移除内存卡同样参与卷识别。不同设备的挂载与写入权限可能不同，详见 [U 盘与内存卡说明](docs/usb-song-import.md)。
+# 通过 ADB 安装测试版到电视
+adb connect <电视IP>:5555
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-## OpenList 网盘使用
+## 上游致谢
 
-1. 在“设置 → 数据设置 → 网盘设置”填写 OpenList 服务地址、访问凭据和歌曲目录，并测试连接。模拟器连接本机服务时使用可达的宿主机地址，不能用模拟器自身的 `127.0.0.1`。
-2. 将歌曲保存位置选为网盘，“U盘加歌”入口随之显示为“网盘加歌”。点击“立即加歌”，递归扫描配置目录并添加到本地歌曲索引。
-3. 扫描后的网盘歌曲与本地、U 盘歌曲一起参与检索和点播；扫描只建立索引，播放时从网盘读取歌曲。
-4. 搜索结果中选择“保存到”，可将歌曲保存到本地、U 盘或网盘。网盘保存需要 OpenList 账户具有目录上传权限。
+衷心感谢原作者及原项目贡献者的开源工作：
 
-三种位置统一识别应用编号文件与 `歌手-歌名` 文件。详细配置、权限及连接测试见 [OpenList 设置说明](docs/openlist.md)。
-
-## 附录 · 贡献者致谢
-
-仓库首页右侧的「贡献者」由 Gitee 自动统计。点击「全部」可查看本分支的完整名单，Gitee 可能提示登录。 [Gitee 贡献者](https://gitee.com/yangyachao-X/maidong-ktv/contributors?ref=feature%2Figeba-media)
-
-感谢通过 PR 帮助改进麦动 KTV 的贡献者。
-
-- **HaoZi** 提供 YC 曲库索引、账号接入和在线流式播放模块。 [HaoZi11111](https://gitee.com/HaoZi11111) · [PR #4](https://gitee.com/yangyachao-X/maidong-ktv/pulls/4)
-- **survive_thrive** 适配电视存储路径，修复排行榜渲染和手机搜索超时。 [DHJ151250](https://gitee.com/DHJ151250) · [PR #3](https://gitee.com/yangyachao-X/maidong-ktv/pulls/3)
-- **GJtest2024** 修复全屏播放进度条的遥控器焦点与拖动，增加本地、NAS 直读和需下载三种歌曲来源标识。 [GJ20261108](https://gitee.com/GJ20261108) · [PR #1](https://gitee.com/yangyachao-X/maidong-ktv/pulls/1) · [PR #2](https://gitee.com/yangyachao-X/maidong-ktv/pulls/2)
-
-## 赞助支持
-
-- 感谢各位的使用与支持，留下您的一点小心意，请我媳妇儿喝杯奶茶吧~~
-
-![输入图片说明](WX_resized.jpg)
+- 原作者：**杨家三郎** — [gitee.com/yangyachao-X/maidong-ktv](https://gitee.com/yangyachao-X/maidong-ktv)
+- **HaoZi**（[HaoZi11111](https://gitee.com/HaoZi11111)）：YC 曲库索引、账号接入与在线流式播放模块
+- **survive_thrive**（[DHJ151250](https://gitee.com/DHJ151250)）：电视存储路径适配、排行榜渲染与手机搜索超时修复
+- **GJtest2024**（[GJ20261108](https://gitee.com/GJ20261108)）：全屏进度条遥控器焦点/拖动修复与歌曲来源标识

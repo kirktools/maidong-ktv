@@ -11,10 +11,10 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Gitee Release based in-app updater. */
+/** GitHub Release based in-app updater. */
 object AppUpdateManager {
-    private const val LATEST_RELEASE_API =
-        "https://gitee.com/api/v5/repos/yangyachao-X/maidong-ktv/releases/latest"
+    internal const val LATEST_RELEASE_API =
+        "https://api.github.com/repos/kirktools/maidong-ktv/releases/latest"
 
     data class Release(
         val version: String,
@@ -27,35 +27,46 @@ object AppUpdateManager {
     fun check(currentVersion: String, result: (Result<Release?>) -> Unit) {
         Thread({
             result(runCatching {
-                val json = getText(LATEST_RELEASE_API)
-                val root = JSONObject(json)
-                val version = root.optString("tag_name").trim().removePrefix("v")
-                val assets = root.optJSONArray("assets")
-                var apkUrl = ""
-                var apkName = ""
-                if (assets != null) {
-                    for (index in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(index) ?: continue
-                        val name = asset.optString("name")
-                        val url = asset.optString("browser_download_url")
-                        if (name.endsWith(".apk", ignoreCase = true) || url.contains(".apk", ignoreCase = true)) {
-                            apkName = name.ifBlank { "maidong-ktv-$version.apk" }
-                            apkUrl = url
-                            break
-                        }
-                    }
-                }
-                if (version.isBlank() || apkUrl.isBlank() || compareVersions(version, currentVersion) <= 0) null
-                else Release(
-                    version = version,
-                    title = root.optString("name").ifBlank { "麦动 KTV $version" },
-                    notes = root.optString("body"),
-                    apkUrl = apkUrl,
-                    apkName = apkName,
-                )
+                val json = getTextOrNull(LATEST_RELEASE_API) ?: return@runCatching null
+                parseRelease(json, currentVersion, preferDebugApk = BuildConfig.DEBUG)
             })
-        }, "gitee-update-check").start()
+        }, "github-update-check").start()
     }
+
+    private data class ApkAsset(val name: String, val url: String)
+    private val DEBUG_APK_MARKER = Regex("(^|[-_.])(debug|qa|dev)([-_.]|$)", RegexOption.IGNORE_CASE)
+
+    internal fun parseRelease(json: String, currentVersion: String, preferDebugApk: Boolean = false): Release? {
+        val root = JSONObject(json)
+        val version = root.optStringOrEmpty("tag_name").trim().removePrefix("v").removePrefix("V")
+        val assets = root.optJSONArray("assets")
+        val apkAssets = mutableListOf<ApkAsset>()
+        if (assets != null) {
+            for (index in 0 until assets.length()) {
+                val asset = assets.optJSONObject(index) ?: continue
+                val name = asset.optStringOrEmpty("name").trim()
+                val url = asset.optStringOrEmpty("browser_download_url").trim()
+                val urlPath = url.substringBefore('?').substringBefore('#')
+                if (url.isNotBlank() && (name.endsWith(".apk", ignoreCase = true) || urlPath.endsWith(".apk", ignoreCase = true))) {
+                    apkAssets += ApkAsset(name.ifBlank { "maidong-ktv-$version.apk" }, url)
+                }
+            }
+        }
+        val selected = apkAssets.firstOrNull { asset ->
+            DEBUG_APK_MARKER.containsMatchIn(asset.name) == preferDebugApk
+        } ?: return null
+        if (version.isBlank() || compareVersions(version, currentVersion) <= 0) return null
+        return Release(
+            version = version,
+            title = root.optStringOrEmpty("name").ifBlank { "麦动 KTV $version" },
+            notes = root.optStringOrEmpty("body"),
+            apkUrl = selected.url,
+            apkName = selected.name,
+        )
+    }
+
+    private fun JSONObject.optStringOrEmpty(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
 
     fun download(
         activity: Activity,
@@ -105,7 +116,7 @@ object AppUpdateManager {
                 require(partial.renameTo(target)) { "无法保存安装包" }
                 target
             })
-        }, "gitee-update-download").start()
+        }, "github-update-download").start()
     }
 
     /**
@@ -140,17 +151,23 @@ object AppUpdateManager {
         return 0
     }
 
-    private fun getText(url: String): String {
+    private fun getTextOrNull(url: String): String? {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
             instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             setRequestProperty("User-Agent", "MaidongKTV/${BuildConfig.VERSION_NAME}")
         }
         return try {
-            require(connection.responseCode == HttpURLConnection.HTTP_OK) {
-                "检查更新失败：HTTP ${connection.responseCode}"
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_NOT_FOUND) {
+                android.util.Log.i("AppUpdate", "未找到已发布版本 (HTTP 404): $url")
+                return null
+            }
+            require(status == HttpURLConnection.HTTP_OK) {
+                "检查更新失败：HTTP $status"
             }
             connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
